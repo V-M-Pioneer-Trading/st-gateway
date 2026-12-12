@@ -37,7 +37,7 @@ Verified against c35e565 2026-10-29.
 - Out: SpaceTraders at `SPACETRADERS_BASE_URL` (default `https://api.spacetraders.io/v2`). `src/config.ts:75`
 - Out: vault `GET {AUTH_SERVICE_URL}/auth/v1/token[?afterUnauthorized=true]`, header `X-Auth-Service-Secret`, reply `{agentToken}`. `src/authServiceClient.ts:44`, `:65-69`
 - Out: introspection POST `AUTH_INTROSPECTION_URL` (full URL), `X-Introspection-Secret`, via clerk-client. `src/config.ts:35-40`, `:107-110`, `src/server.ts:189-199`
-- Deps: clerk-client v2.0.1 `package.json:18`; eslint-config v1.1.0 `package.json:26`.
+- Deps: clerk-client v2.0.1 `package.json:18`; eslint-config v1.2.0 `package.json:26`.
 - In: agent-service `../agent-service/src/config.ts:234`; auth-service polls GET `/` and POST `/register` `../auth-service/src/config.ts:276`; fleet-service `../fleet-service/src/spacetraders/client.ts:73`; navigation-service `../navigation-service/src/main/resources/application.properties:18`.
 - automation-service never calls it directly; its machine token arrives via agent, fleet, navigation. `../automation-service/src/gameClients.ts:1-11`
 - command-interface hits only `/api/st-gateway/health`. `../command-interface/src/api/healthService.ts:46-51`
