@@ -11,7 +11,7 @@ Verified against c35e565 2026-10-29.
 - Leaves, import nothing local: `src/config.ts`, `src/tokenBucket.ts`, `src/authServiceClient.ts`. `CLAUDE.md:34-41`, `:43-54`
 - `src/shutdown.ts`: drain bound. Test fakes: `src/testSupport/`.
 - `configFromEnv` and the `require*()` helpers are the only env readers. `src/config.ts:43-83`, `CLAUDE.md:100-102`
-- Docs: `README.md`, `CLAUDE.md`, `src/__tests__/fixtures/SOURCE.txt`; refs `../meta/docs/operations.md` (`.github/workflows/container.yml:169`), `token-introspection.md` (`src/server.ts:10`), auth-design decisions 2/5/21 (`src/server.ts:16`); no docs outside `docs/agents/` (verified 2026-10-29 @ c35e565: `git ls-tree -r --name-only origin/main | grep '^docs/'` → no output).
+- Docs: `README.md`, `CLAUDE.md`, `src/__tests__/fixtures/SOURCE.txt`; refs `../meta/docs/operations.md` (`.github/workflows/container.yml:189`), `token-introspection.md` (`src/server.ts:10`), auth-design decisions 2/5/21 (`src/server.ts:16`); no docs outside `docs/agents/` (verified 2026-10-29 @ c35e565: `git ls-tree -r --name-only origin/main | grep '^docs/'` → no output).
 
 ## Entry points and lanes
 - GET `/health`, GET `/api/st-gateway/health` return `{status:"ok"}`; GET `/metrics` returns `{queues:{interactive,background}}`; all unauthenticated. `src/server.ts:201-209`, `README.md:294-297`
@@ -56,16 +56,16 @@ Verified against c35e565 2026-10-29.
 
 ## CI and deploy
 - `.github/workflows/container.yml`: triggers pull_request, push main, tags `v*`, dispatch `:7-16`; main shares group `deploy-<repo>`, no cancel `:39-41`.
-- `test` (ubuntu-latest, 15 min): checkout, setup-node 24 + npm cache, `npm ci`, typecheck, lint, test. `.github/workflows/container.yml:48-71`
-- `docker` (non-PR, needs `test`, arm64 runner, `packages` + `id-token` write): `:73-95`; tip-of-main check `:105-127`; GHCR login `:131-136`; tags `sha-<long>` + `latest` if deploy `:138-144`; build-push arm64 `:146-159`; AWS role `github-actions-ssm-deploy` `:161-166`; SSM `agent-service-bootstrap-i-011b6b82a9072a385`, polls 90x10 s `:188-223`.
-- Tags build, never deploy. `.github/workflows/container.yml:103-104`
+- `test` (ubuntu-latest, 15 min): checkout, actionlint (pinned release), setup-node 24 + npm cache, `npm ci`, typecheck, lint, test. `.github/workflows/container.yml:48-89`
+- `docker` (non-PR, needs `test`, arm64 runner, `packages` + `id-token` write): `:91-113`; tip-of-main check `:119-147`; GHCR login `:151-156`; tags `sha-<long>` + `latest` if deploy `:158-164`; build-push arm64 `:166-179`; AWS role `github-actions-ssm-deploy` `:181-186`; SSM `agent-service-bootstrap-i-011b6b82a9072a385`, polls 90x10 s `:208-243`.
+- Tags build, never deploy. `.github/workflows/container.yml:123-124`
 
 ## Patterns
 - `{error:{message}}` envelope. `src/server.ts:248`, `:324-326`, `:350-353`
 - Test fakes and `useHarness()`; `gw.app({maxRetries:0})`. `CLAUDE.md:41`, `:199-208`
 - Recipes for extending. `CLAUDE.md:251-271`
 - Regression test comment states the old behaviour. `CLAUDE.md:244-246`
-- Lint: shared `base`; eslint ^10.12.0 `package.json:27`, typescript-eslint ^8.71.0 `package.json:32`; `meta#105` `.github/workflows/container.yml:67`.
+- Lint: shared `base`; eslint ^10.12.0 `package.json:27`, typescript-eslint ^8.71.0 `package.json:32`; `meta#105` `.github/workflows/container.yml:85`.
 
 ## Traps
 - Dockerfile COPY must list both tsconfigs (TS5058). `Dockerfile:5`, `CLAUDE.md:23-30`
@@ -75,9 +75,9 @@ Verified against c35e565 2026-10-29.
 - Hanging-center test ceiling 450 ms, never past 500. `CLAUDE.md:228-234`
 - `CLERK_*` env ignored. `src/config.ts:100-105`
 - Aborted callers' tokens are not reclaimed. `README.md:292-293`
-- Deploy rides agent-service's SSM document and restarts its MySQL. `.github/workflows/container.yml:168-171`
-- CI comment says st-gateway is unchecked (`:177-178`), but the bootstrap now polls `/health` 30x3 s and fails the command. `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:315-330`
-- New required env must land in infrastructure first. `.github/workflows/container.yml:179-184`
+- Deploy rides agent-service's SSM document and restarts its MySQL. `.github/workflows/container.yml:188-191`
+- CI comment says st-gateway is unchecked (`:197-198`), but the bootstrap now polls `/health` 30x3 s and fails the command. `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:315-330`
+- New required env must land in infrastructure first. `.github/workflows/container.yml:199-204`
 
 ## Reference docs
 - `./README.md` "Lanes": read when changing lane derivation or center answers.
