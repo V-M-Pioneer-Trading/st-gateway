@@ -11,6 +11,7 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - `npm test`
   - `npm audit --audit-level=high` (not in CI)
   - `docker buildx build --platform linux/arm64 .` (unverified locally: docker daemon not running)
+  - `actionlint` (local equivalent of the CI step, which downloads actionlint 1.7.12 into `$RUNNER_TEMP` and checks its sha256; install shellcheck first, else the local run skips the `run:` script checks)
 - **Verified against**: c35e565 2026-10-29 (checks and every ref in this file; retro bumps it)
 - **Coding standards**: `eslint.config.mjs:1` (shared `base` from `@v-m-pioneer-trading/eslint-config`, `package.json:26`), `eslint . --max-warnings 0` (`package.json:15`); disables carry `-- <reason>` (`src/server.ts:299`, `:330`); `CLAUDE.md` "## Invariants" (:63) and "### Dependency rules" (:43)
 - **Risk areas** (validator reviews diffs touching these on Opus):
@@ -22,9 +23,9 @@ How heinzelwerk agents work in this repo. Mode rules (single repo vs workspace) 
   - `src/tokenBucket.ts:22-31`, `src/config.ts:76-77`: the single global rate budget; every upstream `fetch` must follow `bucket.acquire()`
   - `/metrics` shape and the `Priority` union in `src/tokenBucket.ts`: public wire format (`CLAUDE.md:157`)
   - `src/shutdown.ts:15-25`: `SHUTDOWN_TIMEOUT_MS` 8000 must stay below the deploy's `docker stop -t 9` (`../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:273`)
-  - `.github/workflows/container.yml:75-227`: a merge to `main` deploys to production; deploy rides agent-service's SSM document `agent-service-bootstrap-i-011b6b82a9072a385` and restarts agent-service's MySQL (`:172-175`)
+  - `.github/workflows/container.yml:91-243`: a merge to `main` deploys to production; deploy rides agent-service's SSM document `agent-service-bootstrap-i-011b6b82a9072a385` and restarts agent-service's MySQL (`:188-191`)
   - `.github/workflows/container.yml:48` job `test`: required check, never rename (verified 2026-10-29 @ c35e565: `gh api …/branches/main/protection/required_status_checks` → ["test"])
-  - new required env var: the infrastructure change lands first, or the image crash-loops on the host (`.github/workflows/container.yml:183-188`; the bootstrap now polls `/health` and fails the command, `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:315-330`, so the CI comment at `:181-182` is stale)
+  - new required env var: the infrastructure change lands first, or the image crash-loops on the host (`.github/workflows/container.yml:199-204`; the bootstrap now polls `/health` and fails the command, `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:315-330`, so the CI comment at `:197-198` is stale)
   - the `{ error: { message } }` envelope of every gateway-generated error (`src/server.ts:248,324-326,344,350-353`): callers branch on the sentences, the two 503s differ only by message (`../meta/fixtures/gateway-errors.json:51,60`); a reworded string breaks agent-service, fleet-service and navigation-service
   - `Dockerfile:5`: both tsconfigs must stay in the build stage `COPY` (TS5058)
   - `src/__tests__/fixtures/introspection.json`: sha256-pinned vendored copy (`src/__tests__/fixtures/SOURCE.txt:3-10`)
