@@ -185,23 +185,24 @@ jobs:
           role-to-assume: arn:aws:iam::543292785457:role/github-actions-ssm-deploy
           aws-region: eu-central-1
 
-      # st-gateway has no Terraform stack of its own — it's bootstrapped
-      # inside agent-service's SSM document (see meta/docs/operations.md,
-      # "Backend hosting"). Triggering this document also restarts
-      # agent-service's MySQL container as a side effect.
+      # st-gateway has its own Terraform stack and SSM document (see
+      # meta/docs/operations.md, "Backend hosting"); this sends that document,
+      # not agent-service's, so nothing else on the host restarts.
+      # imageTag pins the deploy to the image this run just built, so a later
+      # run's push to :latest cannot change what this one starts.
       #
       # Waits for the host to finish, not only for SSM to accept the command.
       # send-command returns as soon as the command is queued, so without the
       # wait this job, and the concurrency slot above, were released while the
       # host was still pulling and restarting, and a bootstrap that failed left the
-      # run green. Success covers agent-service's /health check only; the
-      # bootstrap does not health-check st-gateway (meta#89).
-      # That gap matters for startup config: st-gateway refuses to start
-      # without AUTH_SERVICE_SHARED_SECRET, AUTH_INTROSPECTION_URL and
+      # run green. The document ends with a /health check on st-gateway itself
+      # and exits non-zero if it never answers, so success means the new
+      # container is up. That matters for startup config: st-gateway refuses to
+      # start without AUTH_SERVICE_SHARED_SECRET, AUTH_INTROSPECTION_URL and
       # AUTH_INTROSPECTION_SECRET, so an image that needs a variable the
-      # bootstrap does not pass yet crash-loops behind a green run, and every
-      # game call in the system 502s. Land the infrastructure change that adds
-      # a variable before the image that requires it.
+      # bootstrap does not pass yet fails the run instead of crash-looping
+      # behind a green one. Land the infrastructure change that adds a
+      # variable before the image that requires it.
       # The SSM output is not printed: these logs are public and the
       # bootstrap's failure path dumps container logs. Read it in the SSM
       # console under the command ID echoed below.
@@ -209,19 +210,21 @@ jobs:
         if: steps.tip.outputs.deploy == 'true'
         env:
           INSTANCE_ID: i-011b6b82a9072a385
-          DOCUMENT: agent-service-bootstrap-i-011b6b82a9072a385
+          DOCUMENT: st-gateway-bootstrap-i-011b6b82a9072a385
         run: |
           # --timeout-seconds: a command the host has not picked up within 10
           # minutes is dropped instead of running later, outside the queue.
           command_id=$(aws ssm send-command \
             --document-name "$DOCUMENT" \
             --targets "Key=InstanceIds,Values=$INSTANCE_ID" \
+            --parameters "imageTag=sha-$GITHUB_SHA" \
             --timeout-seconds 600 \
             --region eu-central-1 \
             --query Command.CommandId --output text)
           echo "SSM command $command_id"
-          # 90 polls, a little over 15 minutes. The slowest bootstrap
-          # (agent-service: MySQL, two pulls, /health) takes about 7.
+          # 90 polls, a little over 15 minutes, matching the document's own
+          # 900 s timeout. The bootstrap (one pull, 9 s drain, /health gate of
+          # up to 90 s) normally takes a couple of minutes.
           for _ in $(seq 90); do
             sleep 10
             # InvocationDoesNotExist for a moment right after send-command,
