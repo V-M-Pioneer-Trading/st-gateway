@@ -41,7 +41,7 @@ Verified against c35e565 2026-10-29.
 - In: agent-service `../agent-service/src/config.ts:234`; auth-service polls GET `/` and POST `/register` `../auth-service/src/config.ts:276`; fleet-service `../fleet-service/src/spacetraders/client.ts:73`; navigation-service `../navigation-service/src/main/resources/application.properties:18`.
 - automation-service never calls it directly; its machine token arrives via agent, fleet, navigation. `../automation-service/src/gameClients.ts:1-11`
 - command-interface hits only `/api/st-gateway/health`. `../command-interface/src/api/healthService.ts:46-51`
-- Vendored fixture from meta f226e5f4, v7, 77984 B, sha256 in `src/__tests__/fixtures/SOURCE.txt:3-10`, pinned `src/__tests__/lane.conformance.test.ts:30-31`; drives 19 gateway cases, skips 56 `src/__tests__/fixtures/SOURCE.txt:27-33`; re-vendor meta first `src/__tests__/fixtures/SOURCE.txt:41-48`.
+- Vendored fixture from meta f226e5f4, v7, 77984 B, sha256 in `src/__tests__/fixtures/SOURCE.txt:3-10`, pinned `src/__tests__/lane.conformance.test.ts:30-31`; drives 19 gateway cases, skips 56 `src/__tests__/fixtures/SOURCE.txt:26-32`; re-vendor meta first `src/__tests__/fixtures/SOURCE.txt:40-47`.
 
 ## Persistence
 - None: in-memory queues, 30 s agent-token cache, in-flight dedupe. `src/authServiceClient.ts:48-55`, `src/config.ts:82`

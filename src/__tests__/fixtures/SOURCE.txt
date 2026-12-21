@@ -9,11 +9,10 @@ introspection.json is vendored verbatim. It is not maintained here.
   bytes       77984
   sha256      95cb78d820dd3eb65f93eb91c379fac152924f1fa9b799bf01603c8f162cda2b
 
-The commit above is the head of meta pull request #108, "Fixture v7: a non-2xx
-answer is unavailable whatever its body says". That pull request is merged
-with a merge commit, not squashed, so this commit lands on meta's main
-unchanged; had it been squashed, the commit above would be replaced with the
-squash commit, and the blob, bytes and sha256 would not change. Version 7 adds
+The commit is the one on meta's main that last changed
+fixtures/introspection.json: after a fixture pull request is merged, find it with
+`git -C ../meta fetch origin && git -C ../meta log -1 --format=%H origin/main -- fixtures/introspection.json`
+(no --first-parent), never a SHA copied from the pull request branch. Version 7 adds
 five calling-service cases and five gateway cases,
 gateway-center-returns-{500,401,302,503,404}-with-active-body: the center
 answers a non-2xx with a valid active operator body, and the lane is
@@ -40,9 +39,9 @@ red test rather than silent drift.
 
 To re-vendor after meta changes the fixture:
 
-  git -C ../meta show HEAD:fixtures/introspection.json > src/__tests__/fixtures/introspection.json
+  git -C ../meta fetch origin && git -C ../meta show origin/main:fixtures/introspection.json > src/__tests__/fixtures/introspection.json
   node -e "const c=require('crypto'),f=require('fs');const b=f.readFileSync('src/__tests__/fixtures/introspection.json');console.log(b.length,c.createHash('sha256').update(b).digest('hex'))"
 
-then update the commit, blob, date, version, bytes and sha256 above, and the
+then update the commit, blob (`git -C ../meta rev-parse origin/main:fixtures/introspection.json`), date, version, bytes and sha256 above, and the
 constants at the top of the conformance test. Change meta first; a copy that
 leads the original is drift pointing the other way.
