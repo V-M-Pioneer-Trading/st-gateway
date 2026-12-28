@@ -8,7 +8,7 @@ Verified against c35e565 2026-10-29.
 
 ## Layout
 - `src/server.ts`: only runtime importer of express (type-only import in `src/testSupport/rawHttp.ts:13`); lane, `/proxy` handler, retry loop, credential mode.
-- Leaves, import nothing local: `src/config.ts`, `src/tokenBucket.ts`, `src/authServiceClient.ts`. `CLAUDE.md:34-41`, `:43-54`
+- Leaves, import nothing local: `src/config.ts`, `src/tokenBucket.ts`, `src/authServiceClient.ts`, `src/circuitBreaker.ts` (one breaker for all SpaceTraders calls). `CLAUDE.md:34-42`, `:44-63`
 - `src/shutdown.ts`: drain bound. Test fakes: `src/testSupport/`.
 - `configFromEnv` and the `require*()` helpers are the only env readers. `src/config.ts:43-83`, `CLAUDE.md:100-102`
 - Docs: `README.md`, `CLAUDE.md`, `src/__tests__/fixtures/SOURCE.txt`; refs `../meta/docs/operations.md` (`.github/workflows/container.yml:189`), `token-introspection.md` (`src/server.ts:10`), auth-design decisions 2/5/21 (`src/server.ts:16`); no docs outside `docs/agents/` (verified 2026-10-29 @ c35e565: `git ls-tree -r --name-only origin/main | grep '^docs/'` → no output).
@@ -71,12 +71,12 @@ Verified against c35e565 2026-10-29.
 - Dockerfile COPY must list both tsconfigs (TS5058). `Dockerfile:5`, `CLAUDE.md:23-30`
 - Mode and lane use `req.path`, not `req.url`; lane input is `soleAuthorizationLine(req)`. `src/server.ts:212`, `:217`, `:240`, `CLAUDE.md:70-73`
 - Body consumed once. `src/server.ts:300`, `:305`, `:312`
-- `SHUTDOWN_TIMEOUT_MS` 8000 below deploy's `docker stop -t 9`. `src/shutdown.ts:15-25`, `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:273`
+- `SHUTDOWN_TIMEOUT_MS` 8000 below deploy's `docker stop -t 9`. `src/shutdown.ts:15-25`, `../V-M-Pioneer-Trading_infrastructure/st-gateway/main.tf:121`
 - Hanging-center test ceiling 450 ms, never past 500. `CLAUDE.md:228-234`
 - `CLERK_*` env ignored. `src/config.ts:100-105`
 - Aborted callers' tokens are not reclaimed. `README.md:292-293`
-- Deploy rides agent-service's SSM document and restarts its MySQL. `.github/workflows/container.yml:188-191`
-- CI comment says st-gateway is unchecked (`:197-198`), but the bootstrap now polls `/health` 30x3 s and fails the command. `../V-M-Pioneer-Trading_infrastructure/agent-service/main.tf:315-330`
+- Deploy sends st-gateway's own SSM document; nothing else on the host restarts. `.github/workflows/container.yml:188-190`, `:213`
+- The bootstrap polls `/health` 30x3 s and fails the command, so a crash-looping image fails the run. `../V-M-Pioneer-Trading_infrastructure/st-gateway/main.tf:149-170`
 - New required env must land in infrastructure first. `.github/workflows/container.yml:199-204`
 
 ## Reference docs
