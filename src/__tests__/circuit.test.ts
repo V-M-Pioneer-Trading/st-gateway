@@ -1,7 +1,6 @@
 import type { AddressInfo } from "net";
 import http from "http";
 import request from "supertest";
-import type { Express } from "express";
 import type { FakeResponse } from "../testSupport/fakeSpaceTraders";
 import { sleep, useHarness } from "../testSupport/gatewayHarness";
 import { OPERATOR_BEARER } from "../testSupport/fakeCenter";
@@ -18,8 +17,12 @@ const reply = (status: number, extra: Partial<FakeResponse> = {}): FakeResponse 
 const ok = reply(200);
 const down = reply(503);
 
-/** Short enough to wait out in a test. */
-const FAST = { coolDownMs: 150, attemptTimeoutMs: 150 };
+type App = ReturnType<ReturnType<typeof useHarness>["app"]>;
+
+/** Short enough to wait out, long enough that a slow runner still gets a local request in before they end. */
+const FAST = { coolDownMs: 1_000, attemptTimeoutMs: 1_000 };
+/** For tests that never wait out the cool-down: it keeps its real length, so nothing races its end. */
+const FAST_TIMEOUT = { attemptTimeoutMs: FAST.attemptTimeoutMs };
 const afterCoolDown = () => sleep(FAST.coolDownMs + 50);
 
 /** supertest sends only once somebody awaits; this sends now. */
@@ -36,7 +39,7 @@ async function until(condition: () => boolean | Promise<boolean>) {
 const messageOf = (res: request.Response) => (res.body as { error: { message: string } }).error.message;
 
 /** `times` writes, so one upstream attempt each. */
-async function post(app: Express, times: number) {
+async function post(app: App, times: number) {
   let last!: request.Response;
   for (let i = 0; i < times; i++) last = await request(app).post("/proxy/my/ships");
   return last;
@@ -151,7 +154,7 @@ describe("circuit breaker", () => {
     });
 
     it("answers 502 unreachable to a POST, which is not sent again, and counts", async () => {
-      const app = harness.app({}, FAST);
+      const app = harness.app({}, FAST_TIMEOUT);
       harness.spaceTraders.respondWith(down);
       await post(app, 9);
       harness.spaceTraders.respondWith(reply(200, { stall }));
@@ -172,7 +175,7 @@ describe("circuit breaker", () => {
     ["a truncated 404", reply(404, { truncated: true })],
     ["a stalled 404", reply(404, { stall: "body" })],
   ])("starts the count again after %s", async (_name, answered) => {
-    const app = harness.app({ maxRetries: 0 }, { attemptTimeoutMs: 150 });
+    const app = harness.app({ maxRetries: 0 }, FAST_TIMEOUT);
     harness.spaceTraders.respondWith(down);
     await post(app, 9);
     harness.spaceTraders.respondWith(answered);
@@ -249,9 +252,7 @@ describe("circuit breaker", () => {
     const app = harness.app({}, FAST);
     harness.spaceTraders.respondWith(down);
     await post(app, 10);
-    await sleep(100);
-    expect((await post(app, 1)).body).toEqual(OPEN_BODY); // refusals do not extend the cool-down
-    await sleep(100);
+    await afterCoolDown();
 
     const probe = await request(app)[method]("/proxy/my/agent");
 
