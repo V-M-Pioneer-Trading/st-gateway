@@ -37,6 +37,7 @@ import { gatewayConfigFromEnv } from "./config";
 import { TokenBucket, type Priority } from "./tokenBucket";
 import { installGracefulShutdown } from "./shutdown";
 import { createAuthTokenClient, type TokenFailure } from "./authServiceClient";
+import { BreakerOpenError, createCircuitBreaker, type CircuitBreaker } from "./circuitBreaker";
 
 const RETRYABLE_5XX = new Set([500, 502, 503, 504]);
 /** Upstream response headers worth passing back — pacing signals callers need. */
@@ -115,7 +116,50 @@ const PRIORITY_FOR_LANE: Record<Lane, Priority> = {
   background: "background",
 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A backoff that ends early, with the signal's reason, when the signal aborts. */
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason as Error);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+/** What one upstream attempt got. A null `upstream` is no answer in time: a network failure. */
+type Answer =
+  | { upstream: Response; text: string }
+  | { upstream: Response; text: null; error: unknown }
+  | { upstream: null; error: unknown };
+
+/**
+ * One upstream call, its body included, so the breaker's timeout and failure
+ * count cover the whole answer. A 4xx is an answer even when its body is lost;
+ * a 5xx is a failure even when its body is complete.
+ */
+async function exchange(request: Request, timeout: AbortSignal): Promise<{ failure: string | null; value: Answer }> {
+  const upstream = await fetch(request, { signal: timeout });
+  const status = `status ${String(upstream.status)}`;
+  const serverError = upstream.status >= 500 && upstream.status <= 599;
+  try {
+    const text = await upstream.text();
+    return { failure: serverError ? status : null, value: { upstream, text } };
+  } catch (error) {
+    const clientError = upstream.status >= 400 && upstream.status <= 499;
+    return {
+      failure: clientError ? null : `${status}, ${String(error)}`,
+      value: timeout.aborted ? { upstream: null, error } : { upstream, text: null, error },
+    };
+  }
+}
 
 /**
  * The caller gave up (timeout, abort). The socket is the signal — req.destroyed
@@ -167,7 +211,7 @@ function retryDelayMs(attempt: number, config: GatewayConfig, retryAfterHeader: 
 }
 
 /** The app, `drain` (answer Connection: close from now on) and `stop` (stop what it keeps running: the token bucket's refill timer). */
-export function createGateway(config: GatewayConfig) {
+export function createGateway(config: GatewayConfig, breaker: CircuitBreaker = createCircuitBreaker()) {
   const app = express();
   // Set at shutdown: from then on every response says Connection: close, so a keep-alive caller does not send its
   // next request down a socket the process is about to drop (that is an ECONNRESET at the caller).
@@ -209,6 +253,8 @@ export function createGateway(config: GatewayConfig) {
   });
 
   async function proxy(req: express.Request, res: express.Response) {
+    // First: an open breaker costs no lane lookup, no credential and no budget.
+    const admission = breaker.admit();
     const url = `${config.spaceTradersBaseUrl}${req.url}`;
     const hasBody = Buffer.isBuffer(req.body) && req.body.length > 0;
     const headers: Record<string, string> = {};
@@ -255,22 +301,22 @@ export function createGateway(config: GatewayConfig) {
     for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
       if (clientGoneAway(res)) return;
 
-      await bucket.acquire(priority);
+      // Built per attempt (a body is sent only once) and outside the attempt:
+      // a request that cannot be built says nothing about SpaceTraders.
+      const request = new Request(url, {
+        method: req.method,
+        headers,
+        body: hasBody ? (req.body as BodyInit) : undefined,
+      });
+      await bucket.acquire(priority, admission.signal);
       // Checked again on the way out of the queue: the wait is where a caller
       // is most likely to give up, and a token spent on an abandoned request
       // should at least not also cost SpaceTraders an upstream call.
       if (clientGoneAway(res)) return;
 
-      let upstream: Response | null = null;
-      try {
-        upstream = await fetch(url, {
-          method: req.method,
-          headers,
-          body: hasBody ? (req.body as BodyInit) : undefined,
-        });
-      } catch (err) {
-        lastError = err;
-      }
+      const outcome = await admission.attempt(`${req.method} ${req.path}`, (timeout) => exchange(request, timeout));
+      const answer: Answer = "value" in outcome ? outcome.value : { upstream: null, error: outcome.error };
+      const { upstream } = answer;
 
       // A 401 here means the injected token itself was rejected — decision
       // 7's "a 401 forces an immediate, out-of-cycle poll", not a rate/5xx
@@ -295,29 +341,29 @@ export function createGateway(config: GatewayConfig) {
         // to do so MAX_RETRIES times back-to-back with no backoff at all.
         if (authorization !== null && authorization !== headers.Authorization) {
           headers.Authorization = authorization;
-          // Release the pooled connection before abandoning this response.
-          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- isAuthFailure is only true when upstream !== null (checked above); TypeScript cannot narrow a `let` through the aliased condition
-          await upstream!.body?.cancel();
           continue; // immediately: a stale credential needs a token, not a delay
         }
         // Otherwise fall through and relay the 401 with its upstream body.
       } else if (mayRetry) {
-        if (upstream !== null) await upstream.body?.cancel();
-        await sleep(retryDelayMs(attempt, config, upstream?.headers.get("retry-after") ?? null));
+        // Rejects at once if this attempt opened the breaker.
+        await sleep(retryDelayMs(attempt, config, upstream?.headers.get("retry-after") ?? null), admission.signal);
         continue;
       }
 
-      if (upstream === null) break;
+      if (answer.upstream === null) {
+        lastError = answer.error;
+        break;
+      }
+      if (answer.text === null) throw answer.error;
 
-      const text = await upstream.text();
       for (const name of FORWARDED_HEADERS) {
-        const value = upstream.headers.get(name);
+        const value = answer.upstream.headers.get(name);
         if (value !== null) res.setHeader(name, value);
       }
       res
-        .status(upstream.status)
-        .type(upstream.headers.get("content-type") ?? "application/json")
-        .send(text);
+        .status(answer.upstream.status)
+        .type(answer.upstream.headers.get("content-type") ?? "application/json")
+        .send(answer.text);
       return;
     }
 
@@ -332,6 +378,12 @@ export function createGateway(config: GatewayConfig) {
     try {
       await proxy(req, res);
     } catch (err) {
+      // The one place a refusal is answered, wherever in proxy() it came from.
+      if (err instanceof BreakerOpenError) {
+        res.setHeader("Retry-After", String(err.retryAfterSeconds));
+        res.status(503).json({ error: { message: "SpaceTraders unavailable: circuit breaker open" } });
+        return;
+      }
       // Express 4 does not observe rejections from async handlers. Anything
       // that threw past `proxy` — an upstream body that died mid-read is the
       // realistic one — used to surface as an unhandled rejection while the

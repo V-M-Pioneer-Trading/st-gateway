@@ -41,9 +41,30 @@ export class TokenBucket {
     this.lastRefill = Date.now();
   }
 
-  acquire(priority: Priority = "background"): Promise<void> {
-    return new Promise((resolve) => {
-      this.queues[priority].push({ priority, resolve, enqueuedAt: Date.now() });
+  /**
+   * Waits for a token. An aborted `signal` rejects with its reason and costs
+   * nothing: the waiter leaves the queue, and no latency is recorded for it.
+   */
+  acquire(priority: Priority = "background", signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted === true) {
+        reject(signal.reason as Error);
+        return;
+      }
+      const onAbort = () => {
+        this.queues[priority].splice(this.queues[priority].indexOf(waiter), 1);
+        reject(signal?.reason as Error);
+      };
+      const waiter: Waiter = {
+        priority,
+        enqueuedAt: Date.now(),
+        resolve: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.queues[priority].push(waiter);
       this.drain();
     });
   }
