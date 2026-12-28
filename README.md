@@ -127,13 +127,14 @@ refuses at once. The numbers are constants in `src/circuitBreaker.ts`.
 - **Failure:** an upstream `500`–`599`, a network error, no complete answer
   within 30 s, or a `2xx`/`3xx` whose body dies mid-read. Counted per attempt,
   retries included, over all paths, methods and lanes.
-- **Reset:** any answer below `500` (`401` and `429` included, even if its body
-  is lost). Answers the gateway generates itself and requests that never reach
-  SpaceTraders neither count nor reset.
+- **Reset:** any complete answer below `500`, and any `4xx` (`401` and `429`
+  included) even if its body dies or stalls. Answers the gateway generates
+  itself and requests that never reach SpaceTraders neither count nor reset.
 - **Open:** after **10** failures in a row, for **30 s**. Every `/proxy`
   request, the queued and the backing-off ones included, gets `503` with
   `Retry-After` and costs no rate budget. Calls already in flight finish and
-  are relayed. `/health` and `/metrics` answer as usual.
+  are relayed, except that one which would now be retried gets the `503`
+  instead. `/health` and `/metrics` answer as usual.
 - **Probe:** after the 30 s exactly one request goes upstream, without a
   5xx/network retry. An answer below `500` closes the breaker; a failure opens
   it for another 30 s.
@@ -328,7 +329,7 @@ Deliberate, not accidental:
   upstream body would be mangled.
 - **One breaker for everything.** Several requests failing in a row on one
   endpoint, with no success in between, stop all calls (one request alone
-  cannot).
+  cannot, as long as `MAX_RETRIES` is below 9).
 - **Few log lines are the whole story.** A failed token fetch, a failed proxy
   request and the breaker opening or closing are logged; there is no request ID, no structured logging, no tracing.
 - **The 5 MB body limit is hardcoded.**

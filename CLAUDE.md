@@ -39,7 +39,7 @@ file list *from the Dockerfile's own COPY lines*; copying what the build
 | `src/tokenBucket.ts` | the global budget, the two priority queues, queue metrics, and the `Priority` union | *(none)* |
 | `src/authServiceClient.ts` | agent-token fetch, cache, in-flight dedupe, `TokenResult` | *(none)* |
 | `src/shutdown.ts` | graceful shutdown on SIGTERM/SIGINT: drain, close, the 8 s bound | *(none)* |
-| `src/testSupport/*` | the three fakes (SpaceTraders, auth-service's vault, auth-service's introspection endpoint), `sendThrough()` for raw header lines, `useHarness()` | `server`, `config` |
+| `src/testSupport/*` | the three fakes (SpaceTraders, auth-service's vault, auth-service's introspection endpoint), `sendThrough()` for raw header lines, `useHarness()` | `server`, `config`, `circuitBreaker` |
 
 ### Dependency rules
 
@@ -203,7 +203,8 @@ Two levels, and the split is deliberate:
 
 - **`src/__tests__/tokenBucket.test.ts`** — pure unit. Queue depth, drain order
   and stats are synchronous properties of the class, so they are asserted with
-  no clock and no sockets.
+  no clock and no sockets. `circuitBreaker.test.ts` is on this level too, with
+  jest's fake timers for the cool-down and the attempt timeout.
 - **Everything else** — the HTTP boundary via supertest (or `sendThrough()`
   where the test needs raw header lines), with in-process fake SpaceTraders,
   auth-service vault and introspection servers as the only seams.
