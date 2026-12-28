@@ -33,7 +33,8 @@ file list *from the Dockerfile's own COPY lines*; copying what the build
 
 | File | Owns | Imports from this repo |
 |---|---|---|
-| `src/server.ts` | Express wiring, the lane decision, the `/proxy` handler, the retry loop, credential mode, response relay, the startup block | `config`, `tokenBucket`, `authServiceClient`, `shutdown` |
+| `src/server.ts` | Express wiring, the lane decision, the `/proxy` handler, the upstream exchange, the retry loop, credential mode, response relay, the breaker's 503, the startup block | `config`, `tokenBucket`, `authServiceClient`, `circuitBreaker`, `shutdown` |
+| `src/circuitBreaker.ts` | when to refuse: the failure count, cool-down, probe, the 30 s attempt timeout and the signal that ends queued and sleeping requests | *(none)* |
 | `src/config.ts` | `GatewayConfig`, env parsing, all startup validation (the introspection variables through the shared client's `loadIntrospectionConfig`) | *(none)* |
 | `src/tokenBucket.ts` | the global budget, the two priority queues, queue metrics, and the `Priority` union | *(none)* |
 | `src/authServiceClient.ts` | agent-token fetch, cache, in-flight dedupe, `TokenResult` | *(none)* |
@@ -42,7 +43,8 @@ file list *from the Dockerfile's own COPY lines*; copying what the build
 
 ### Dependency rules
 
-- `config.ts`, `tokenBucket.ts` and `authServiceClient.ts` are **leaves**. They
+- `config.ts`, `tokenBucket.ts`, `authServiceClient.ts` and `circuitBreaker.ts`
+  are **leaves**. They
   import nothing from this repo. Keep them that way — each is independently
   testable precisely because of it.
 - `authServiceClient.ts` takes its own narrow config object rather than
@@ -65,16 +67,20 @@ file list *from the Dockerfile's own COPY lines*; copying what the build
 Each of these is stated so you can recognise a violation in a diff.
 
 1. **Every upstream call is preceded by `bucket.acquire()` in the same loop
-   iteration — retries included.** A `fetch(` in `server.ts` that is not
-   downstream of an `acquire()` is a hole in the global budget.
+   iteration — retries included, a probe included.** A `fetch(` in `server.ts`
+   that is not downstream of an `acquire()` is a hole in the global budget.
+   `acquire()` rejects, spending nothing, when its signal aborts, and every
+   upstream call runs inside `admission.attempt()`, which gets no `await`
+   between it and the `fetch`. The admission signal is never passed to `fetch`,
+   and never kept beyond one wait (the probe gets a new one).
 2. **Credential mode is decided from `req.path`, never `req.url`.** `req.url`
    carries the query string and is used *only* to build the upstream URL. A
    comparison against `req.url` anywhere else is the bug that made
    `POST /register?x=1` inject the wrong token.
 3. **Every `fetch` response body is consumed exactly once** — SpaceTraders' and
-   auth-service's alike. In `server.ts`: `body.cancel()` on a path that
-   retries, `.text()` on a path that relays; never both, never neither, and
-   cancelling before a relay silently empties the caller's response. In
+   auth-service's alike. In `server.ts`: `exchange()` reads every SpaceTraders
+   body with `.text()`, inside the attempt, so the timeout and the breaker cover
+   it; a body that died is thrown only where it would have been relayed. In
    `authServiceClient.ts`: a non-2xx reply is never read, so it must be
    explicitly cancelled — an unread body keeps undici from returning the
    socket to the pool, and the failing case there is a poll that repeats on
@@ -126,15 +132,21 @@ Each of these is stated so you can recognise a violation in a diff.
 3. On `inject` with no credential, answer 503 **and
    return**. This happens *before* any `acquire()`, so an unconfigured gateway
    never drains the budget.
-4. Per attempt: connected? → `acquire()` → connected again? → `fetch` →
-   classify → refresh-and-retry, back-off-and-retry, or relay.
+4. Per attempt: connected? → build the `Request` → `acquire()` → connected
+   again? → `admission.attempt()` (`fetch` and body) → classify →
+   refresh-and-retry, back-off-and-retry, or relay.
+
+`breaker.admit()` comes before all of this, as the first statement of
+`proxy()`. A refusal, there or later, is thrown and answered by the `/proxy`
+`catch`.
 
 The connectivity check runs on **both** sides of `acquire()`. The second one is
 the one that matters: the queue wait is where callers give up.
 
-**On a 401 while injecting**: refresh *first*, compare the credential, and only
-then cancel the body and `continue`. Cancelling earlier throws away the upstream
-error body that a no-op refresh still has to relay.
+**On a 401 while injecting**: the attempt is already recorded (a probe has
+closed the breaker, so auth-service's own poll of `GET /` gets through), then
+refresh, compare the credential, and only `continue` if it changed. A no-op
+refresh relays the upstream error body.
 
 **At startup**: `gatewayConfigFromEnv()` (`configFromEnv()` →
 `requireAuthServiceSharedSecret()` → `requireIntrospection()`) →

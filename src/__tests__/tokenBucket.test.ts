@@ -114,3 +114,45 @@ describe("TokenBucket.stop", () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 });
+
+describe("TokenBucket.acquire with an abort signal", () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  const reason = new Error("refused");
+
+  it("rejects an already aborted signal without queueing or spending a token", async () => {
+    const bucket = new TokenBucket(1, 1);
+
+    await expect(bucket.acquire("background", AbortSignal.abort(reason))).rejects.toBe(reason);
+
+    expect(bucket.getMetrics().background).toEqual({ depth: 0, latencyMs: { count: 0, avg: 0, max: 0 } });
+    await bucket.acquire("background"); // the burst token is still there
+  });
+
+  it("takes an aborted waiter out of the queue, spending nothing on it", async () => {
+    const bucket = new TokenBucket(1, 1);
+    await bucket.acquire("background");
+    const controller = new AbortController();
+    const refused = expect(bucket.acquire("interactive", controller.signal)).rejects.toBe(reason);
+    const next = bucket.acquire("background");
+
+    controller.abort(reason);
+    await refused;
+    expect(bucket.getMetrics().interactive.depth).toBe(0);
+
+    jest.advanceTimersByTime(1_000);
+    await next; // the next token goes to the waiter behind it
+    expect(bucket.getMetrics().interactive.latencyMs.count).toBe(0);
+  });
+
+  it("removes its abort listener once the waiter is dispatched", async () => {
+    const bucket = new TokenBucket(1, 1);
+    const controller = new AbortController();
+    const removed = jest.spyOn(controller.signal, "removeEventListener");
+
+    await bucket.acquire("background", controller.signal);
+
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+});

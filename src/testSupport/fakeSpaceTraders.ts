@@ -27,6 +27,8 @@ export interface FakeResponse {
    * exercise the gateway's "upstream response fell apart mid-read" path.
    */
   truncated?: boolean;
+  /** Never finish: send nothing at all, or the headers and part of the body and then nothing. */
+  stall?: "headers" | "body";
 }
 
 export class FakeSpaceTraders {
@@ -54,6 +56,12 @@ export class FakeSpaceTraders {
   }
 
   private reply(res: http.ServerResponse, next: FakeResponse) {
+    if (next.stall === "headers") return;
+    if (next.stall === "body") {
+      res.writeHead(next.status, { "Content-Type": "application/json", "Content-Length": String(next.body.length + 64) });
+      res.write(next.body);
+      return;
+    }
     if (next.truncated) {
       res.socket?.write(
         `HTTP/1.1 ${String(next.status)} OK\r\nContent-Type: application/json\r\nContent-Length: ${String(next.body.length + 64)}\r\n\r\n${next.body}`,
@@ -82,6 +90,7 @@ export class FakeSpaceTraders {
   }
 
   async stop() {
+    this.server.closeAllConnections(); // a stalled reply never ends by itself
     await new Promise<void>((resolve, reject) => this.server.close((err) => {
         if (err) reject(err);
         else resolve();

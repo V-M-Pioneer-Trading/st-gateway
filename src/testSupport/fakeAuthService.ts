@@ -22,15 +22,21 @@ export class FakeAuthService {
   readonly requests: { url: string; secret: string | undefined }[] = [];
   private responses: FakeAuthResponse[] = [{ status: 200, body: { agentToken: "fake-agent-token" } }];
   private delayMs = 0;
+  /** Runs before an answer is sent, so a test can act while the gateway waits for the vault. */
+  beforeAnswer: (() => Promise<void>) | null = null;
 
   constructor() {
     this.server = http.createServer((req, res) => {
       this.requests.push({ url: req.url ?? "", secret: req.headers["x-auth-service-secret"] as string | undefined });
       const next = this.responses.length > 1 ? (this.responses.shift() ?? this.responses[0]) : this.responses[0];
-      setTimeout(() => {
-        res.writeHead(next.status, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(next.body));
-      }, this.delayMs);
+      const send = () => {
+        setTimeout(() => {
+          res.writeHead(next.status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(next.body));
+        }, this.delayMs);
+      };
+      if (this.beforeAnswer === null) send();
+      else void this.beforeAnswer().then(send);
     });
   }
 

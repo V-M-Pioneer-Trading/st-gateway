@@ -7,6 +7,7 @@
  * given test actually depended on. Overrides now say exactly that.
  */
 
+import { createCircuitBreaker } from "../circuitBreaker";
 import { createGateway } from "../server";
 import type { GatewayConfig } from "../config";
 import { FakeSpaceTraders } from "./fakeSpaceTraders";
@@ -14,6 +15,8 @@ import { FakeAuthService, TEST_AUTH_SERVICE_SHARED_SECRET } from "./fakeAuthServ
 import { FakeCenter, TEST_INTROSPECTION_SECRET } from "./fakeCenter";
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type BreakerTimings = Parameters<typeof createCircuitBreaker>[0];
 
 class Gateway {
   readonly spaceTraders = new FakeSpaceTraders();
@@ -36,7 +39,7 @@ class Gateway {
     await this.center.stop();
   }
 
-  gateway(overrides: Partial<GatewayConfig> = {}) {
+  gateway(overrides: Partial<GatewayConfig> = {}, breakerTimings: BreakerTimings = {}) {
     return createGateway({
       // Never listened on: every suite drives the app through supertest.
       port: 0,
@@ -51,11 +54,11 @@ class Gateway {
       authServiceTokenCacheMs: 30_000,
       introspection: { url: this.centerUrl, secret: TEST_INTROSPECTION_SECRET },
       ...overrides,
-    });
+    }, createCircuitBreaker(breakerTimings));
   }
 
-  app(overrides: Partial<GatewayConfig> = {}) {
-    return this.gateway(overrides).app;
+  app(overrides: Partial<GatewayConfig> = {}, breakerTimings: BreakerTimings = {}) {
+    return this.gateway(overrides, breakerTimings).app;
   }
 }
 
@@ -85,8 +88,10 @@ export const useHarness = () => {
     get centerUrl() {
       return current.centerUrl;
     },
-    app: (overrides: Partial<GatewayConfig> = {}) => current.app(overrides),
+    app: (overrides: Partial<GatewayConfig> = {}, breakerTimings: BreakerTimings = {}) =>
+      current.app(overrides, breakerTimings),
     /** The app with its stop function, for the tests that listen on a real port. */
-    gateway: (overrides: Partial<GatewayConfig> = {}) => current.gateway(overrides),
+    gateway: (overrides: Partial<GatewayConfig> = {}, breakerTimings: BreakerTimings = {}) =>
+      current.gateway(overrides, breakerTimings),
   };
 };

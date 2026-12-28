@@ -62,7 +62,9 @@ see [Known limitations](#known-limitations).
 
 ```mermaid
 flowchart TD
-  A["ANY /proxy/{spacetraders-path}"] --> C{"credential mode<br/>from method + path"}
+  A["ANY /proxy/{spacetraders-path}"] --> O{"circuit breaker"}
+  O -- "open" --> P["503 at once, Retry-After"]
+  O -- "closed, or a probe is due" --> C{"credential mode<br/>from method + path"}
   C -- "POST /register" --> E["forward the caller's Authorization<br/>background lane, auth-service never asked"]
   C -- "GET /, or anything else" --> B["pick a lane: ask auth-service about the caller's bearer token<br/>(none: background, auth-service not asked), at most 250 ms, never rejects"]
   B -- "GET /" --> D["send no Authorization"]
@@ -74,7 +76,7 @@ flowchart TD
   H --> Q["wait for a slot in the token bucket<br/>interactive drains first"]
   Q --> R{"is the caller still connected?"}
   R -- "no" --> S["drop, no upstream call"]
-  R -- "yes" --> T["call SpaceTraders"]
+  R -- "yes" --> T["call SpaceTraders<br/>30 s limit; the breaker counts the outcome"]
   T --> U{"outcome"}
   U -- "429, or a retryable 5xx/network failure" --> V["back off"]
   U -- "401 while injecting" --> W["force a token refresh"]
@@ -106,13 +108,35 @@ might already have bought something is never replayed.
 | `401`, while injecting | force a refresh; retry at once **only if a different credential comes back** | same |
 | `401`, on `GET /` or `POST /register` | relayed as-is | relayed as-is |
 | `500` `502` `503` `504` | retry with backoff | relayed as-is |
-| network failure | retry with backoff | `502` |
+| network failure, or no complete answer within 30 s | retry with backoff | `502` |
 | anything else | relayed as-is | relayed as-is |
 
 Backoff is `min(max(RETRY_BASE_MS × 2^attempt, Retry-After), MAX_RETRY_DELAY_MS)`.
 A 401 retry is deliberately immediate: a stale credential needs a new token,
 not a delay. Retries re-enter the rate-limiter queue like any other call, so
 retrying never bypasses the budget.
+
+The 30 s run from the start of the upstream call to the end of the body; the
+time spent in the queue does not count.
+
+### Circuit breaker
+
+During a SpaceTraders outage the gateway stops queueing and retrying, and
+refuses at once. The numbers are constants in `src/circuitBreaker.ts`.
+
+- **Failure:** an upstream `500`–`599`, a network error, no complete answer
+  within 30 s, or a `2xx`/`3xx` whose body dies mid-read. Counted per attempt,
+  retries included, over all paths, methods and lanes.
+- **Reset:** any answer below `500` (`401` and `429` included, even if its body
+  is lost). Answers the gateway generates itself and requests that never reach
+  SpaceTraders neither count nor reset.
+- **Open:** after **10** failures in a row, for **30 s**. Every `/proxy`
+  request, the queued and the backing-off ones included, gets `503` with
+  `Retry-After` and costs no rate budget. Calls already in flight finish and
+  are relayed. `/health` and `/metrics` answer as usual.
+- **Probe:** after the 30 s exactly one request goes upstream, without a
+  5xx/network retry. An answer below `500` closes the breaker; a failure opens
+  it for another 30 s.
 
 ### The agent-token cache
 
@@ -207,14 +231,16 @@ Everything not listed here is an upstream response passed through unchanged.
 |---|---|---|
 | `503` | auth-service answered `503` — its documented "no agent token yet" (UNCONFIGURED) | `SpaceTraders credential not configured` |
 | `503` | auth-service could not be reached, spoke nonsense, or failed on its own side — any other non-2xx, including a `403` meaning our shared secret is wrong | `auth-service unavailable: cannot obtain a SpaceTraders credential` |
-| `502` | SpaceTraders unreachable after retries | `SpaceTraders unreachable: …` |
-| `502` | the upstream response failed mid-read, or the handler threw | `SpaceTraders proxy failed: …` |
+| `503` | the circuit breaker is open or waiting for its probe; carries `Retry-After` (seconds, at least 1) | `SpaceTraders unavailable: circuit breaker open` |
+| `502` | SpaceTraders unreachable, or no complete answer within 30 s, after any retries | `SpaceTraders unreachable: …` |
+| `502` | the upstream response failed mid-read, the request could not be built (a `GET` with a body), or the handler threw | `SpaceTraders proxy failed: …` |
 | `413` | request body over 5 MB | from the body parser |
 
-The two 503s are deliberately different: one points at the SpaceTraders
-credential, the other at auth-service. They used to be the same sentence — and
-only auth-service's own `503` means the credential is the problem. Anything
-else it answers with is auth-service's fault, not the credential's.
+The three 503s are deliberately different: one points at the SpaceTraders
+credential, one at auth-service, one at SpaceTraders itself. The first two used
+to be the same sentence — and only auth-service's own `503` means the
+credential is the problem. Anything else it answers with is auth-service's
+fault, not the credential's.
 
 ## Configuration
 
@@ -267,7 +293,7 @@ included, changes nothing.
 | `npm run dev` | build, then start |
 
 Tests drive the proxy's HTTP boundary, with the three fake upstreams as the
-only seams, plus a unit level for the token bucket. See `CLAUDE.md` for the harness
+only seams, plus a unit level for the token bucket and the circuit breaker. See `CLAUDE.md` for the harness
 and its conventions.
 
 ## Known limitations
@@ -300,8 +326,9 @@ Deliberate, not accidental:
   pacing headers come back. This is a game-API proxy, not a general one.
 - **Response bodies are relayed as text.** SpaceTraders is JSON-only; a binary
   upstream body would be mangled.
-- **No circuit breaker.** A sustained SpaceTraders outage still queues and
-  retries every request rather than shedding load.
-- **Two log lines are the whole story.** A failed token fetch and a failed proxy
-  request are logged; there is no request ID, no structured logging, no tracing.
+- **One breaker for everything.** Several requests failing in a row on one
+  endpoint, with no success in between, stop all calls (one request alone
+  cannot).
+- **Few log lines are the whole story.** A failed token fetch, a failed proxy
+  request and the breaker opening or closing are logged; there is no request ID, no structured logging, no tracing.
 - **The 5 MB body limit is hardcoded.**
