@@ -112,6 +112,10 @@ might already have bought something is never replayed.
 | anything else | relayed as-is | relayed as-is |
 
 Backoff is `min(max(RETRY_BASE_MS × 2^attempt, Retry-After), MAX_RETRY_DELAY_MS)`.
+The refresh after a 401 sends the SHA-256 of the rejected token in
+`X-Rejected-Token-Sha256`, so that auth-service does not mark a newer token as
+expired because of a 401 for an older one.
+
 A 401 retry is deliberately immediate: a stale credential needs a new token,
 not a delay. Retries re-enter the rate-limiter queue like any other call, so
 retrying never bypasses the budget.

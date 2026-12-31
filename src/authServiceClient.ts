@@ -11,10 +11,16 @@
  *    (via ?afterUnauthorized=true) that this refresh followed a real 401, so
  *    it can conclude APP_TOKEN_EXPIRED if resetDate hasn't moved.
  *
+ * The call after a 401 also names the rejected token by its SHA-256
+ * (X-Rejected-Token-Sha256): auth-service may have replaced that token already,
+ * and then the 401 says nothing about the current one (meta#595).
+ *
  * Neither throws. Failure comes back as a TokenResult carrying *why*, because
  * "auth-service has no token for us" and "auth-service is not answering" need
  * different people to look at different systems.
  */
+
+import { createHash } from "crypto";
 
 export type TokenFailure =
   /** auth-service answered and told us it has no agent token yet: its 503 UNCONFIGURED, or an empty body. */
@@ -31,7 +37,7 @@ export type TokenResult = { token: string } | { token: null; reason: TokenFailur
 
 export interface AuthTokenClient {
   getToken(): Promise<TokenResult>;
-  refreshAfterUnauthorized(): Promise<TokenResult>;
+  refreshAfterUnauthorized(rejectedToken: string): Promise<TokenResult>;
 }
 
 export interface AuthTokenClientConfig {
@@ -61,12 +67,14 @@ export function createAuthTokenClient(config: AuthTokenClientConfig): AuthTokenC
     return { token: null, reason };
   };
 
-  async function fetchToken(afterUnauthorized: boolean): Promise<TokenResult> {
-    const url = `${config.authServiceUrl}/auth/v1/token${afterUnauthorized ? "?afterUnauthorized=true" : ""}`;
+  async function fetchToken(rejectedToken?: string): Promise<TokenResult> {
+    const url = `${config.authServiceUrl}/auth/v1/token${rejectedToken === undefined ? "" : "?afterUnauthorized=true"}`;
+    const headers: Record<string, string> = { "X-Auth-Service-Secret": config.authServiceSharedSecret };
+    if (rejectedToken !== undefined) headers["X-Rejected-Token-Sha256"] = createHash("sha256").update(rejectedToken).digest("hex");
 
     let res: Response;
     try {
-      res = await fetch(url, { headers: { "X-Auth-Service-Secret": config.authServiceSharedSecret } });
+      res = await fetch(url, { headers });
     } catch (err) {
       return fail("unavailable", String(err));
     }
@@ -104,14 +112,14 @@ export function createAuthTokenClient(config: AuthTokenClientConfig): AuthTokenC
       if (cached !== null && Date.now() - cached.fetchedAt < config.cacheTtlMs) {
         return { token: cached.token };
       }
-      inFlight ??= fetchToken(false).finally(() => {
+      inFlight ??= fetchToken().finally(() => {
         inFlight = null;
       });
       return inFlight;
     },
 
-    async refreshAfterUnauthorized() {
-      const result = await fetchToken(true);
+    async refreshAfterUnauthorized(rejectedToken) {
+      const result = await fetchToken(rejectedToken);
       if (result.token === null) {
         // SpaceTraders has just rejected whatever is in the cache. Keeping it
         // would re-inject a credential known to be dead on every subsequent

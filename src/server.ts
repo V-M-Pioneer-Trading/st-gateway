@@ -351,7 +351,9 @@ export function createGateway(config: GatewayConfig, breaker: CircuitBreaker = c
       const mayRetry = retryable && attempt < config.maxRetries;
 
       if (mayRetry && isAuthFailure) {
-        const refreshed = await authTokenClient.refreshAfterUnauthorized();
+        // The token THIS attempt sent, which after a queue wait need not be the cached one.
+        const rejected = headers.Authorization.slice("Bearer ".length);
+        const refreshed = await authTokenClient.refreshAfterUnauthorized(rejected);
         const authorization = refreshed.token === null ? null : `Bearer ${refreshed.token}`;
         // Only worth another attempt if auth-service actually produced a
         // *different* credential. Re-sending the one SpaceTraders just

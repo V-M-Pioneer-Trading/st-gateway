@@ -19,7 +19,7 @@ export interface FakeAuthResponse {
 
 export class FakeAuthService {
   readonly server: http.Server;
-  readonly requests: { url: string; secret: string | undefined }[] = [];
+  readonly requests: { url: string; secret: string | undefined; rejectedTokenSha256: string | undefined }[] = [];
   private responses: FakeAuthResponse[] = [{ status: 200, body: { agentToken: "fake-agent-token" } }];
   private delayMs = 0;
   /** Runs before an answer is sent, so a test can act while the gateway waits for the vault. */
@@ -27,7 +27,11 @@ export class FakeAuthService {
 
   constructor() {
     this.server = http.createServer((req, res) => {
-      this.requests.push({ url: req.url ?? "", secret: req.headers["x-auth-service-secret"] as string | undefined });
+      this.requests.push({
+        url: req.url ?? "",
+        secret: req.headers["x-auth-service-secret"] as string | undefined,
+        rejectedTokenSha256: req.headers["x-rejected-token-sha256"] as string | undefined,
+      });
       const next = this.responses.length > 1 ? (this.responses.shift() ?? this.responses[0]) : this.responses[0];
       const send = () => {
         setTimeout(() => {
