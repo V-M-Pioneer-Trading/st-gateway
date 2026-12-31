@@ -80,7 +80,8 @@ Each of these is stated so you can recognise a violation in a diff.
 3. **Every `fetch` response body is consumed exactly once** — SpaceTraders' and
    auth-service's alike. In `server.ts`: `exchange()` reads every SpaceTraders
    body with `.text()`, inside the attempt, so the timeout and the breaker cover
-   it; a body that died is thrown only where it would have been relayed. In
+   it; a body that died is thrown only where it would have been relayed (a 401 or
+   429 body gets `STATUS_BODY_TIMEOUT_MS`; one that stalls is replaced). In
    `authServiceClient.ts`: a non-2xx reply is never read, so it must be
    explicitly cancelled — an unread body keeps undici from returning the
    socket to the pool, and the failing case there is a poll that repeats on

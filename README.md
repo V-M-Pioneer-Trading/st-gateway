@@ -227,6 +227,10 @@ On the way back, the status, the body and the pacing headers (`Retry-After`,
 ## Errors the gateway generates itself
 
 Everything not listed here is an upstream response passed through unchanged.
+A `401` or `429` is acted on by its status: if its body has not arrived 1 s
+after the headers, the connection is closed, and where the answer is relayed it
+keeps the status and the pacing headers and carries
+`{ error: { message: "SpaceTraders answered 429, but its body did not arrive" } }`.
 
 | Status | When | Message |
 |---|---|---|

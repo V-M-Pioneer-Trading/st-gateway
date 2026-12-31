@@ -36,6 +36,8 @@ export class FakeSpaceTraders {
   readonly requests: RecordedRequest[] = [];
   private responses: FakeResponse[] = [{ status: 200, body: JSON.stringify({ data: "ok" }) }];
   private delayMs = 0;
+  /** Stalled replies whose connection the gateway has dropped. */
+  stallsClosed = 0;
 
   constructor() {
     this.server = http.createServer((req, res) => {
@@ -58,7 +60,8 @@ export class FakeSpaceTraders {
   private reply(res: http.ServerResponse, next: FakeResponse) {
     if (next.stall === "headers") return;
     if (next.stall === "body") {
-      res.writeHead(next.status, { "Content-Type": "application/json", "Content-Length": String(next.body.length + 64) });
+      res.on("close", () => { this.stallsClosed += 1; });
+      res.writeHead(next.status, { "Content-Type": "application/json", "Content-Length": String(next.body.length + 64), ...next.headers });
       res.write(next.body);
       return;
     }
