@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import request from "supertest";
 import { useHarness } from "../testSupport/gatewayHarness";
 
@@ -112,6 +113,21 @@ describe("st-gateway credential injection (auth-design.md decision 5)", () => {
     expect(res.status).toBe(200);
     expect(gw.spaceTraders.requests[gw.spaceTraders.requests.length - 1].authorization).toBe("Bearer fresh-token");
     expect(gw.authService.requests.some((r) => r.url.includes("afterUnauthorized=true"))).toBe(true);
+  });
+
+  // auth-service needs to know WHICH token got the 401: one it has already
+  // replaced says nothing about the current one (meta#595).
+  it("names the rejected token by its SHA-256 when it asks after a 401, and only then", async () => {
+    gw.authService.respondWith(
+      { status: 200, body: { agentToken: "first-token" } },
+      { status: 200, body: { agentToken: "second-token" } },
+    );
+    gw.spaceTraders.respondWith({ status: 401, body: JSON.stringify({ error: { message: "invalid token" } }) });
+
+    await request(gw.app()).get("/proxy/my/agent");
+
+    const sha256 = (token: string) => createHash("sha256").update(token).digest("hex");
+    expect(gw.authService.requests.map((r) => r.rejectedTokenSha256)).toEqual([undefined, sha256("first-token"), sha256("second-token")]);
   });
 
   it("retries a 401 on a POST too — auth fails before any mutation runs", async () => {
