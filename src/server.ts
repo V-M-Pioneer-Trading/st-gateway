@@ -43,6 +43,13 @@ const RETRYABLE_5XX = new Set([500, 502, 503, 504]);
 /** Upstream response headers worth passing back — pacing signals callers need. */
 const FORWARDED_HEADERS = ["retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"];
 
+/**
+ * How long the body of a 401 or 429 may take once its status is in (meta#461).
+ * The status decides what happens next; the body is a few hundred bytes that
+ * normally come with the headers, and is only wanted when the answer is relayed.
+ */
+export const STATUS_BODY_TIMEOUT_MS = 1000;
+
 /** Why the gateway cannot supply a credential, in words that point at the right system. */
 const CREDENTIAL_UNAVAILABLE: Record<TokenFailure, string> = {
   unconfigured: "SpaceTraders credential not configured",
@@ -143,21 +150,32 @@ type Answer =
 /**
  * One upstream call, its body included, so the breaker's timeout and failure
  * count cover the whole answer. A 4xx is an answer even when its body is lost;
- * a 5xx is a failure even when its body is complete.
+ * a 5xx is a failure even when its body is complete. A 401 or 429 whose body
+ * stalls stays that answer, with a body of the gateway's own.
  */
 async function exchange(request: Request, timeout: AbortSignal): Promise<{ failure: string | null; value: Answer }> {
-  const upstream = await fetch(request, { signal: timeout });
+  const stalled = new AbortController();
+  const upstream = await fetch(request, { signal: AbortSignal.any([timeout, stalled.signal]) });
+  // SpaceTraders did not run a request it answered so, body or no body.
+  const statusDecides = upstream.status === 401 || upstream.status === 429;
+  const bodyTimer = statusDecides ? setTimeout(() => { stalled.abort(); }, STATUS_BODY_TIMEOUT_MS) : undefined;
   const status = `status ${String(upstream.status)}`;
   const serverError = upstream.status >= 500 && upstream.status <= 599;
   try {
     const text = await upstream.text();
     return { failure: serverError ? status : null, value: { upstream, text } };
   } catch (error) {
+    if (statusDecides && (stalled.signal.aborted || timeout.aborted)) {
+      const message = `SpaceTraders answered ${String(upstream.status)}, but its body did not arrive`;
+      return { failure: null, value: { upstream, text: JSON.stringify({ error: { message } }) } };
+    }
     const clientError = upstream.status >= 400 && upstream.status <= 499;
     return {
       failure: clientError ? null : `${status}, ${String(error)}`,
       value: timeout.aborted ? { upstream: null, error } : { upstream, text: null, error },
     };
+  } finally {
+    clearTimeout(bodyTimer);
   }
 }
 
